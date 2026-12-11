@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+# shellcheck source=../lib/checksum.sh
+. "$ROOT_DIR/lib/checksum.sh"
+# shellcheck source=../lib/rsync_args.sh
+. "$ROOT_DIR/lib/rsync_args.sh"
+
+usage() {
+  cat <<'USAGE'
+Usage: bin/data-sync --source DIR --dest DIR [options]
+
+Checksum-verified dataset sync over rsync.
+
+Options:
+  --source DIR        Source dataset root
+  --dest DIR          Destination dataset root
+  --manifest FILE     sha256 manifest for post-sync verification
+  --dry-run           Show the transfer plan without writing
+  --delete            Remove destination files absent from source
+  --exclude PATTERN   Exclude pattern passed to rsync (repeatable)
+  --no-verify         Skip checksum verification
+  -h, --help          Show this help
+USAGE
+}
+
+die() {
+  printf 'data-sync: %s\n' "$*" >&2
+  exit 2
+}
+
+source_dir=""
+dest_dir=""
+manifest=""
+dry_run=0
+delete=0
+verify=1
+excludes=()
+
+while (($# > 0)); do
+  case "$1" in
+    --source)
+      [[ $# -ge 2 ]] || die "--source needs a value"
+      source_dir=$2
+      shift 2
+      ;;
+    --dest)
+      [[ $# -ge 2 ]] || die "--dest needs a value"
+      dest_dir=$2
+      shift 2
+      ;;
+    --manifest)
+      [[ $# -ge 2 ]] || die "--manifest needs a value"
+      manifest=$2
+      shift 2
+      ;;
+    --exclude)
+      [[ $# -ge 2 ]] || die "--exclude needs a value"
+      excludes+=("$2")
+      shift 2
+      ;;
+    --dry-run)
+      dry_run=1
+      shift
+      ;;
+    --delete)
+      delete=1
+      shift
+      ;;
+    --no-verify)
+      verify=0
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown argument: $1"
+      ;;
+  esac
+done
+
+[[ -n "$source_dir" ]] || die "--source is required"
+[[ -n "$dest_dir" ]] || die "--dest is required"
+[[ -d "$source_dir" ]] || die "source directory not found: $source_dir"
+command -v rsync >/dev/null 2>&1 || die "rsync is required"
+
+if [[ "$verify" == "1" ]]; then
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required for verification"
+fi
+
+mkdir -p -- "$dest_dir"
+build_rsync_args "$dry_run" "$delete"
+for pattern in "${excludes[@]}"; do
+  add_exclude "$pattern"
+done
+
+printf 'source: %s\n' "$source_dir"
+printf 'dest:   %s\n' "$dest_dir"
+if [[ "$dry_run" == "1" ]]; then
+  printf 'mode:   dry run\n'
+fi
+rsync "${RSYNC_ARGS[@]}" -- "$source_dir/" "$dest_dir/"
+
+if [[ "$dry_run" == "0" && "$verify" == "1" ]]; then
+  if [[ -z "$manifest" ]]; then
+    printf 'manifest not supplied; skipping checksum verification\n'
+  else
+    verify_manifest "$dest_dir" "$manifest" || exit 3
+    printf 'checksum verification passed\n'
+  fi
+fi
